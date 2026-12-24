@@ -1,0 +1,12 @@
+Kits/
+build/
+bin/
+obj/
+.vs/
+.vscode/
+*.exe
+*.obj
+*.o
+*.pdb
+*.ilk
+logs/
