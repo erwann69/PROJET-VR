@@ -21,6 +21,7 @@
 
 #include "piece/Salle.h"
 #include "interaction/CatalogueObjets.h"
+#include "interaction/PersistanceScene.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -36,8 +37,6 @@ NK_REGISTER_ENTRY_APPDATA_UPDATER(ConfigureAppData)
 
 namespace {
 
-constexpr const char *kFichierAgencement = "config/agencement.txt";
-
 int LireEnvInt(const char *nom, int defaut) {
     const char *val = std::getenv(nom);
     if (!val || *val == '\0') {
@@ -46,35 +45,31 @@ int LireEnvInt(const char *nom, int defaut) {
     return std::atoi(val);
 }
 
-void SauvegarderAgencement(const maternelle::GestionnaireVR04 &vr04, int objetActif) {
-    std::FILE *f = std::fopen(kFichierAgencement, "w");
-    if (!f) {
-        logger.Errorf("[Agencement] Impossible d'ecrire %s\n", kFichierAgencement);
+void SauvegarderEtat(const maternelle::GestionnaireVR04 &vr04, int objetActif, float32 decalageIpd) {
+    maternelle::EtatAgencement etat{ 1, vr04.EstModeEnfant(), objetActif, decalageIpd };
+    char err[128] = { 0 };
+    if (!maternelle::PersistanceScene::Sauvegarder(etat, err, sizeof(err))) {
+        logger.Errorf("[Agencement] %s\n", err);
         return;
     }
-    std::fprintf(f, "mode_enfant=%d objet_actif=%d\n", vr04.EstModeEnfant() ? 1 : 0, objetActif);
-    std::fclose(f);
-    logger.Infof("[Agencement] Sauvegarde ok -> %s\n", kFichierAgencement);
+    logger.Infof("[Agencement] Sauvegarde ok -> %s (ipd=%+.1f mm)\n",
+                 maternelle::PersistanceScene::kFichierAgencement, decalageIpd * 1000.0f);
 }
 
-void ChargerAgencement(maternelle::GestionnaireVR04 &vr04, int &objetActif) {
-    std::FILE *f = std::fopen(kFichierAgencement, "r");
-    if (!f) {
-        logger.Infof("[Agencement] Aucun fichier %s a charger\n", kFichierAgencement);
+void ChargerEtat(maternelle::GestionnaireVR04 &vr04, int &objetActif, float32 &decalageIpd) {
+    maternelle::EtatAgencement etat;
+    char err[128] = { 0 };
+    if (!maternelle::PersistanceScene::Charger(etat, err, sizeof(err))) {
+        logger.Infof("[Agencement] %s\n", err);
         return;
     }
-    int modeEnfant = 0;
-    int idx = 0;
-    if (std::fscanf(f, "mode_enfant=%d objet_actif=%d", &modeEnfant, &idx) == 2) {
-        if ((modeEnfant != 0) != vr04.EstModeEnfant()) {
-            vr04.BasculerHauteur();
-        }
-        if (idx >= 0 && idx < 6) {
-            objetActif = idx;
-        }
-        logger.Infof("[Agencement] Recharge ok (enfant=%d, objet=%d)\n", modeEnfant, objetActif);
+    if (etat.modeEnfant != vr04.EstModeEnfant()) {
+        vr04.BasculerHauteur();
     }
-    std::fclose(f);
+    objetActif = etat.objetActif;
+    decalageIpd = etat.decalageIpd;
+    logger.Infof("[Agencement] Recharge ok (enfant=%d, objet=%d, ipd=%+.1f mm)\n",
+                 etat.modeEnfant ? 1 : 0, objetActif, decalageIpd * 1000.0f);
 }
 
 } // namespace
@@ -181,6 +176,7 @@ int nkmain(const NkEntryState &state) {
     int objetActif = 0;
     float32 decalageIpd = 0.0f;
     nkxr::NkXrView vues[nkxr::NK_XR_EYE_COUNT];
+    ChargerEtat(vr04, objetActif, decalageIpd);
 
     int64 debutMesureNs = NkChrono::Now().nanoseconds;
     uint64 compteurImages = 0;
@@ -218,9 +214,18 @@ int nkmain(const NkEntryState &state) {
                 } else if (k == NkKey::NK_K) {
                     vr04.DeplacerObjet(objetActif, {  0.0f, 0.0f,  0.10f });
                 } else if (k == NkKey::NK_F5) {
-                    SauvegarderAgencement(vr04, objetActif);
+                    SauvegarderEtat(vr04, objetActif, decalageIpd);
                 } else if (k == NkKey::NK_F9) {
-                    ChargerAgencement(vr04, objetActif);
+                    ChargerEtat(vr04, objetActif, decalageIpd);
+                } else if (k == NkKey::NK_R) {
+                    maternelle::EtatAgencement defaut;
+                    maternelle::PersistanceScene::Reinitialiser(defaut);
+                    if (vr04.EstModeEnfant()) {
+                        vr04.BasculerHauteur();
+                    }
+                    objetActif = defaut.objetActif;
+                    decalageIpd = defaut.decalageIpd;
+                    SauvegarderEtat(vr04, objetActif, decalageIpd);
                 }
             }
         }
