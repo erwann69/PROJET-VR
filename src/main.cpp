@@ -23,6 +23,7 @@
 #include "interaction/CatalogueObjets.h"
 
 #include <cstdio>
+#include <cstdlib>
 
 using namespace nkentseu;
 using namespace nkentseu::renderer;
@@ -36,6 +37,14 @@ NK_REGISTER_ENTRY_APPDATA_UPDATER(ConfigureAppData)
 namespace {
 
 constexpr const char *kFichierAgencement = "config/agencement.txt";
+
+int LireEnvInt(const char *nom, int defaut) {
+    const char *val = std::getenv(nom);
+    if (!val || *val == '\0') {
+        return defaut;
+    }
+    return std::atoi(val);
+}
 
 void SauvegarderAgencement(const maternelle::GestionnaireVR04 &vr04, int objetActif) {
     std::FILE *f = std::fopen(kFichierAgencement, "w");
@@ -73,12 +82,18 @@ void ChargerAgencement(maternelle::GestionnaireVR04 &vr04, int &objetActif) {
 int nkmain(const NkEntryState &state) {
     (void)state;
 
+    const int vsyncEnv = LireEnvInt("NK_VSYNC", 1);
+    const int yeuxEnv = LireEnvInt("NK_XR_EYES", static_cast<int>(nkxr::NK_XR_EYE_COUNT));
+    const uint32 nombreYeux = (yeuxEnv == 1) ? 1u : static_cast<uint32>(nkxr::NK_XR_EYE_COUNT);
+    const int divW = LireEnvInt("NK_EYE_DIV_W", 2);
+    const int divH = LireEnvInt("NK_EYE_DIV_H", 1);
+
     NkWindowConfig cfg;
     cfg.title = "PROJET-VR - Classe de maternelle (VR-04)";
     cfg.width = 1280;
     cfg.height = 640;
     cfg.centered = true;
-    cfg.vsync = true;
+    cfg.vsync = (vsyncEnv != 0);
 
     NkWindow fenetre(cfg);
     if (!fenetre.IsValid()) {
@@ -115,8 +130,8 @@ int nkmain(const NkEntryState &state) {
         return 4;
     }
 
-    const uint32 largeurOeil = devInit.width / 2;
-    const uint32 hauteurOeil = devInit.height;
+    const uint32 largeurOeil = devInit.width / static_cast<uint32>(divW > 0 ? divW : 2);
+    const uint32 hauteurOeil = devInit.height / static_cast<uint32>(divH > 0 ? divH : 1);
 
     NkRendererConfig cfgScene = NkRendererConfig::ForGame(devInit.api, largeurOeil, hauteurOeil);
     cfgScene.Disable(NK_SS_RENDER2D);
@@ -155,8 +170,9 @@ int nkmain(const NkEntryState &state) {
         }
     }
 
-    logger.Infof("[PROJET-VR] Backend : %s | XR : %s\n",
-                 NkGraphicsApiName(devInit.api), session->GetSystemInfo().systemName);
+    logger.Infof("[PROJET-VR] Backend : %s | XR : %s | vsync=%d eyes=%u res=%ux%u\n",
+                 NkGraphicsApiName(devInit.api), session->GetSystemInfo().systemName,
+                 cfg.vsync ? 1 : 0, nombreYeux, largeurOeil, hauteurOeil);
 
     maternelle::Salle salle;
     salle.DefinirDimensions({ 2.64f, 5.88f, 3.00f });
@@ -169,6 +185,7 @@ int nkmain(const NkEntryState &state) {
     int64 debutMesureNs = NkChrono::Now().nanoseconds;
     uint64 compteurImages = 0;
     uint64 totalImages = 0;
+    float64 cumulRenduMs = 0.0;
     bool tourne = true;
 
     while (tourne && fenetre.IsOpen()) {
@@ -228,12 +245,13 @@ int nkmain(const NkEntryState &state) {
             vuesOk = session->LocateViews(scene, fs.predictedDisplayTime, vues);
         }
 
+        const int64 debutRenduNs = NkChrono::Now().nanoseconds;
         if (rEcran->BeginFrame()) {
             NkICommandBuffer *cmd = rEcran->GetCmd();
             NkRender3D *r3d = rScene->GetRender3D();
             NkMeshSystem *meshes = rScene->GetMeshSystem();
 
-            for (uint32 oeil = 0; oeil < nkxr::NK_XR_EYE_COUNT; ++oeil) {
+            for (uint32 oeil = 0; oeil < nombreYeux; ++oeil) {
                 rScene->SetFinalColorTarget(
                     rEcran->GetTextures()->GetRHIHandle(ciblesYeux[oeil]->GetColorResult()));
                 rScene->FlushGraphRebuilds();
@@ -303,6 +321,7 @@ int nkmain(const NkEntryState &state) {
             rEcran->Present();
             rEcran->EndFrame();
         }
+        cumulRenduMs += static_cast<float64>(NkChrono::Now().nanoseconds - debutRenduNs) * 1e-6;
 
         if (xrImage) {
             nkxr::NkXrFrameEndInfo fe;
@@ -318,15 +337,18 @@ int nkmain(const NkEntryState &state) {
         if (ecouleSec >= 2.0) {
             const float64 msParImage = (ecouleSec * 1000.0) / static_cast<float64>(compteurImages);
             const float64 fps = static_cast<float64>(compteurImages) / ecouleSec;
+            const float64 renduParImageMs = cumulRenduMs / static_cast<float64>(compteurImages);
             const NkVec3f posAdulte{ 0.0f, 1.65f, 2.30f };
-            logger.Infof("[Cadence] %.2f ms/img (%.1f FPS) | IPD %+.1f mm | %s | Visibles J/L/R: %d/%d/%d\n",
-                         msParImage, fps, decalageIpd * 1000.0f,
+            logger.Infof("[Cadence] %.2f ms/img (%.1f FPS) | rendu=%.2f ms | vsync=%d eyes=%u res=%ux%u | IPD %+.1f mm | %s | Visibles J/L/R: %d/%d/%d\n",
+                         msParImage, fps, renduParImageMs, cfg.vsync ? 1 : 0, nombreYeux, largeurOeil, hauteurOeil,
+                         decalageIpd * 1000.0f,
                          vr04.EstModeEnfant() ? "ENFANT" : "ADULTE",
                          vr04.CoinVisibleDepuisAdulte(0, posAdulte) ? 1 : 0,
                          vr04.CoinVisibleDepuisAdulte(1, posAdulte) ? 1 : 0,
                          vr04.CoinVisibleDepuisAdulte(2, posAdulte) ? 1 : 0);
             debutMesureNs = maintenantNs;
             compteurImages = 0;
+            cumulRenduMs = 0.0;
         }
     }
 
